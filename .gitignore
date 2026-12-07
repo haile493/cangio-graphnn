@@ -65,7 +65,9 @@ results/models/
 # Raw predictions and heavy output plots
 results/predictions/
 results/plots/
-results/tables/
+results/tables/*
+!results/tables/revision_multiseed_benchmark.json
+!results/tables/revision_ablation_benchmark.json
 results/*.json
 results/*.png
 results/*.jpg

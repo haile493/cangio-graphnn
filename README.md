@@ -55,11 +55,13 @@ cangio_graphnn/
 │       └── base.py / registry.py                    # BaseModel, ModelConfig, model/loss registries
 ├── scripts/
 │   ├── prepare_dataset.py        # Dataset discovery, calibration check, and pair verification
-│   ├── run_graph_benchmark.py    # Benchmark for single-date graph models (50 epochs)
-│   ├── run_all_models_bitemporal_benchmark.py  # Comprehensive bi-temporal benchmark (50 epochs)
-│   ├── run_big_sam_v2_benchmark.py             # BiG-SAM v2 training, ablation, and evaluation (50 epochs)
+│   ├── run_revision_multiseed_benchmark.py  # 5-seed leak-free benchmark (2011 Val -> 2014 Test + fixed tau=0.50)
+│   ├── run_ablation_benchmark.py            # 5-seed progressive (M0-M6) & leave-one-out ablations
+│   ├── run_graph_benchmark.py    # Single-seed benchmark for single-date graph models (50 epochs)
+│   ├── run_all_models_bitemporal_benchmark.py  # Single-seed bi-temporal benchmark (50 epochs)
+│   ├── run_big_sam_v2_benchmark.py             # Single-seed BiG-SAM v2 benchmark (50 epochs)
 │   ├── run_big_sam_benchmark.py                # BiG-SAM v1 benchmark (50 epochs)
-│   └── run_improved_singledate_benchmark.py    # Single-date improved benchmark (50 epochs)
+│   └── run_improved_singledate_benchmark.py    # Single-seed single-date improved benchmark (50 epochs)
 ├── train.py                      # Unified CLI training entry point (epochs=50 default)
 ├── evaluate.py                   # Unified CLI evaluation & threshold sweep entry point
 ├── requirements.txt              # Python package requirements
@@ -124,24 +126,25 @@ pip install -e .
 
 ## 🛰️ Dataset Preparation
 
-The pipeline expects calibrated surface reflectance GeoTIFF scenes organized by acquisition year in `data/`:
+The pipeline expects calibrated surface reflectance GeoTIFF scenes (USGS Collection 2 Level-2, **WRS-2 Path 124, Row 53**) cropped to the `124 × 124` pixel (`3.72 × 3.72 km`) Can Gio benchmark tile and organized by acquisition year in `data/`:
 
 ```
 data/
-├── Cut_2006_2007/       # Landsat-5 TM scenes + ground truth mask
-├── Cut_2008/            # Landsat-5 TM scenes + ground truth mask
-├── Cut_2010/            # Landsat-5 TM scenes + ground truth mask
-├── Cut_2011/            # Landsat-5 TM scenes (Validation split)
-└── Cut_2014/            # Landsat-8 OLI scenes (Validation split)
+├── Cut_2006_2007/       # 5 LT05 scenes + reference mask (Train)
+├── Cut_2008/            # 1 LT05 scene + reference mask (Train)
+├── Cut_2010/            # 2 LT05 scenes + reference mask (Train)
+├── Cut_2011/            # 2 LT05 scenes + reference mask (Validation: checkpoint & tau* selection)
+├── Cut_2013/            # 1 unlabeled LC08 scene (Excluded from supervised splits)
+└── Cut_2014/            # 4 LC08 scenes + reference mask (Strictly Held-Out Test)
 ```
 
-Each scene includes multi-spectral bands (`B1` through `B7`) and corresponding binary disturbance ground-truth rasters (`*vunggaydo*.tif`).
+Each labeled scene includes multi-spectral bands (`B1` through `B7`) and corresponding binary disturbance reference rasters (`*vunggaydo*.tif`).
 
 ### Radiometric Calibration & Spatial Alignment:
 - **Physical Scale Factor**: Landsat Collection 2 Level-2 Surface Reflectance ($DN \times 0.0000275 - 0.2$), clipped to $[0.0, 1.0]$.
 - **Target Coordinate System**: WGS 84 / UTM Zone 48N (`EPSG:32648`).
 - **Spectral Bands**: Blue, Green, Red, Near-Infrared (NIR), Shortwave Infrared 1 (SWIR1), Shortwave Infrared 2 (SWIR2).
-- **Spectral Indices**: NDVI (Normalized Difference Vegetation Index), NBR (Normalized Burn Ratio), NDWI (Normalized Difference Water Index).
+- **Spectral Indices**: NDVI `(NIR - Red)/(NIR + Red)`, NBR `(NIR - SWIR2)/(NIR + SWIR2)`, and NDWI `(Green - NIR)/(Green + NIR)` (*McFeeters, 1996*), rescaled to $[0.0, 1.0]$ to form 9 input channels.
 
 ### Verify Dataset Integrity:
 Run the preparation script to verify scene discovery, band calibration, and leak-free split:
@@ -175,16 +178,13 @@ python train.py --model gsri_net --mode single --epochs 50 --lr 1.5e-3
 python train.py --model cgmn_net --mode single --epochs 50 --lr 1.5e-3
 ```
 
-### 3. Run Full Benchmark Suites
+### 3. Run Full Multi-Seed & Ablation Benchmark Suites (Manuscript Tables 2–6)
 ```bash
-# Bi-temporal benchmark comparing all graph models (50 epochs)
-python scripts/run_all_models_bitemporal_benchmark.py
+# 5-seed strictly leak-free benchmark (2006-2010 Train -> 2011 Val -> 2014 Held-Out Test + fixed tau=0.50)
+python scripts/run_revision_multiseed_benchmark.py
 
-# Single-date benchmark comparing 2026 graph models (50 epochs)
-python scripts/run_graph_benchmark.py --epochs 50
-
-# BiG-SAM v2 ablation benchmark (50 epochs)
-python scripts/run_big_sam_v2_benchmark.py
+# 5-seed progressive (M0-M6) and leave-one-out component ablations
+python scripts/run_ablation_benchmark.py
 ```
 
 ---
@@ -204,23 +204,29 @@ python evaluate.py \
 - **Dice Coefficient / F1 Score**: Harmonic mean of Precision and Recall.
 - **Intersection over Union (IoU)**: Jaccard index measuring canopy disturbance overlap.
 - **Precision & Recall**: Quantifying false alarms and missed canopy gaps.
-- **Boundary IoU**: Boundary delineation sharpness metric (*Cheng et al., CVPR 2021*).
-- **Optimal Decision Threshold Sweep**: Automatic threshold search across $[0.15, 0.85]$.
+- **Boundary IoU**: Boundary delineation sharpness metric (*Cheng et al., CVPR 2021*) at `dilation_ratio = 0.02` ($d = 4$ pixels = 120 m at 30 m/px on 124×124 tiles).
+- **Strict Validation-Test Separation**: Optimal decision threshold sweep $\tau^* \in [0.15, 0.85]$ (35 steps) performed exclusively on 2011 validation, then frozen for blind evaluation on held-out 2014 test scenes (plus zero-tuning epoch-50 fixed $\tau = 0.50$ audit).
 
 ---
 
 ## 📜 Benchmark Results
 
-Representative benchmark performance on the zero-leakage Can Gio validation set (Landsat-5 & Landsat-8):
+Five-seed Mean ± SD performance (`seeds = [42, 123, 456, 789, 2024]`, batch size 1, 50 epochs, `L = 3`, `k = 4`) on the **strictly held-out 2014 test split** (`results/tables/revision_multiseed_benchmark.json`):
 
-| Model Architecture | Input Mode | Parameters | F1 Score | IoU | Boundary IoU |
+| Model Architecture | Input Mode | Trainable / Total Params | IoU (Mean ± SD) | F1 / Dice (Mean ± SD) | Boundary IoU (`d=4 px`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **BiG-SAM v2 (Foundation Prior)** | Bi-Temporal | 12.8M | **0.8654** | **0.7628** | **0.7812** |
-| **CGMN Multi-Branch** | Native 5D | 312K | 0.8124 | 0.6841 | 0.6953 |
-| **Venagnosis PF-GNN** | Difference | 475K | 0.8031 | 0.6710 | 0.6840 |
-| **GSRI-Net** | Difference | 542K | 0.7985 | 0.6646 | 0.6721 |
-| **HRSEI-GNN** | Difference | 215K | 0.7842 | 0.6450 | 0.6519 |
-| **BiG-SAM v1** | Bi-Temporal | 8.9M | 0.8290 | 0.7080 | 0.7245 |
+| **BiG-SAM (Pretrained SAM ViT-B)** | Bi-Temporal | 446,158 / 90,117,070 (0.495%) | **0.3937 ± 0.1729** | **0.5445 ± 0.2062** | **0.4308 ± 0.1106** |
+| **BiG-SAM (Scratch)** | Bi-Temporal | 475,840 / 475,840 | 0.3504 ± 0.0749 | 0.5151 ± 0.0873 | 0.3716 ± 0.0505 |
+| **CGMN Multi-Branch** | Bi-Temporal | 100,801 / 100,801 | 0.1449 ± 0.0465 | 0.2508 ± 0.0709 | 0.1488 ± 0.0739 |
+| **Venagnosis PF-GNN** | Bi-Temporal | 256,523 / 256,523 | 0.1250 ± 0.0716 | 0.2165 ± 0.1115 | 0.1433 ± 0.0478 |
+| **GSRI-Net** | Bi-Temporal | 288,146 / 288,146 | 0.0871 ± 0.0350 | 0.1588 ± 0.0586 | 0.0981 ± 0.0371 |
+| **HRSEI-GNN** | Bi-Temporal | 46,701 / 46,701 | 0.0304 ± 0.0141 | 0.0587 ± 0.0265 | 0.0526 ± 0.0192 |
+| **BiG-SAM (Pretrained SAM ViT-B)** | Single-Date | 446,158 / 90,117,070 (0.495%) | **0.4283 ± 0.2085** | **0.5697 ± 0.2577** | **0.4523 ± 0.1104** |
+| **BiG-SAM (Scratch)** | Single-Date | 475,840 / 475,840 | 0.4055 ± 0.1248 | 0.5676 ± 0.1325 | 0.3970 ± 0.0528 |
+| **GSRI-Net** | Single-Date | 288,146 / 288,146 | 0.3931 ± 0.0924 | 0.5592 ± 0.0971 | 0.3426 ± 0.0843 |
+| **Venagnosis PF-GNN** | Single-Date | 256,523 / 256,523 | 0.3912 ± 0.1217 | 0.5529 ± 0.1361 | 0.4025 ± 0.0653 |
+| **CGMN Multi-Branch** | Single-Date | 100,801 / 100,801 | 0.2990 ± 0.0963 | 0.4538 ± 0.1114 | 0.2849 ± 0.0927 |
+| **HRSEI-GNN** | Single-Date | 46,701 / 46,701 | 0.2360 ± 0.1113 | 0.3715 ± 0.1452 | 0.2269 ± 0.0883 |
 
 ---
 
